@@ -1,3 +1,4 @@
+
 const crypto = require("crypto");
 
 function sign(value, secret) {
@@ -24,11 +25,15 @@ module.exports = async (req, res) => {
     return res.status(405).send("Method not allowed");
   }
 
+  // EXISTING + NEW REDIRECT OPTIONS
   const isStore = req.query.returnTo === "store";
+  const isAdvocates = req.query.returnTo === "advocates";
 
-  const returnPage = isStore
-    ? "https://skkgnteam.in/store.html"
-    : "https://skkgnteam.in/";
+  const returnPage = isAdvocates
+    ? "https://skkgnteam.in/advocates.html"
+    : isStore
+      ? "https://skkgnteam.in/store.html"
+      : "https://skkgnteam.in/";
 
   try {
     const {
