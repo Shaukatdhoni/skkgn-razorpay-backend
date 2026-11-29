@@ -10,22 +10,11 @@ function setCors(req, res) {
   const origin = req.headers.origin;
 
   if (allowedOrigins.includes(origin)) {
-    res.setHeader(
-      "Access-Control-Allow-Origin",
-      origin
-    );
+    res.setHeader("Access-Control-Allow-Origin", origin);
   }
 
-  res.setHeader(
-    "Access-Control-Allow-Methods",
-    "GET, OPTIONS"
-  );
-
-  res.setHeader(
-    "Access-Control-Allow-Headers",
-    "Content-Type"
-  );
-
+  res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
   res.setHeader("Vary", "Origin");
 }
 
@@ -54,11 +43,10 @@ function decrypt(text, secret) {
     .update(secret)
     .digest();
 
-  const [ivB64, tagB64, encB64] =
-    text.split(".");
+  const [ivB64, tagB64, encB64] = text.split(".");
 
   if (!ivB64 || !tagB64 || !encB64) {
-    throw new Error("Invalid encrypted complaint data");
+    throw new Error("Invalid encrypted payment data");
   }
 
   const decipher = crypto.createDecipheriv(
@@ -67,14 +55,10 @@ function decrypt(text, secret) {
     Buffer.from(ivB64, "base64url")
   );
 
-  decipher.setAuthTag(
-    Buffer.from(tagB64, "base64url")
-  );
+  decipher.setAuthTag(Buffer.from(tagB64, "base64url"));
 
   return Buffer.concat([
-    decipher.update(
-      Buffer.from(encB64, "base64url")
-    ),
+    decipher.update(Buffer.from(encB64, "base64url")),
     decipher.final()
   ]).toString("utf8");
 }
@@ -105,17 +89,10 @@ module.exports = async (req, res) => {
     const payload = token.slice(0, dot);
     const signature = token.slice(dot + 1);
 
-    const tokenSecret =
-      process.env.CALLBACK_TOKEN_SECRET;
-
-    const encryptionSecret =
-      process.env.COMPLAINT_ENCRYPTION_SECRET;
-
-    const keyId =
-      process.env.RAZORPAY_KEY_ID;
-
-    const keySecret =
-      process.env.RAZORPAY_KEY_SECRET;
+    const tokenSecret = process.env.CALLBACK_TOKEN_SECRET;
+    const encryptionSecret = process.env.COMPLAINT_ENCRYPTION_SECRET;
+    const keyId = process.env.RAZORPAY_KEY_ID;
+    const keySecret = process.env.RAZORPAY_KEY_SECRET;
 
     if (
       !tokenSecret ||
@@ -128,35 +105,23 @@ module.exports = async (req, res) => {
       });
     }
 
-    if (
-      !safeEqual(
-        sign(payload, tokenSecret),
-        signature
-      )
-    ) {
+    if (!safeEqual(sign(payload, tokenSecret), signature)) {
       return res.status(401).json({
         error: "Invalid verification token"
       });
     }
 
     const info = JSON.parse(
-      Buffer.from(payload, "base64url")
-        .toString("utf8")
+      Buffer.from(payload, "base64url").toString("utf8")
     );
 
-    if (
-      !info.exp ||
-      Date.now() > info.exp
-    ) {
+    if (!info.exp || Date.now() > info.exp) {
       return res.status(401).json({
         error: "Verification token expired"
       });
     }
 
-    if (
-      !info.link_id ||
-      !info.reference_id
-    ) {
+    if (!info.link_id || !info.reference_id) {
       return res.status(400).json({
         error: "Invalid payment details"
       });
@@ -199,14 +164,14 @@ module.exports = async (req, res) => {
       .filter(key => /^skkgn_\d+$/.test(key))
       .sort((a, b) => {
         return Number(a.split("_")[1]) -
-               Number(b.split("_")[1]);
+          Number(b.split("_")[1]);
       })
       .map(key => notes[key])
       .join("");
 
     if (!encrypted) {
       return res.status(400).json({
-        error: "Complaint data not found"
+        error: "Payment data not found"
       });
     }
 
@@ -214,6 +179,84 @@ module.exports = async (req, res) => {
       decrypt(encrypted, encryptionSecret)
     );
 
+    // ADVOCATE CONSULTATION PAYMENT
+    if (complaint.purpose === "consultation") {
+
+      if (
+        link.amount !== 9900 ||
+        link.amount_paid < 9900 ||
+        !info.payment_id ||
+        !complaint.advocateId ||
+        !complaint.advocateName ||
+        !complaint.mobile
+      ) {
+        return res.status(400).json({
+          error: "Consultation payment verification failed"
+        });
+      }
+
+      const serviceAccountText =
+        process.env.FIREBASE_SERVICE_ACCOUNT;
+
+      if (!serviceAccountText) {
+        return res.status(500).json({
+          error: "Firebase service account is missing"
+        });
+      }
+
+      const admin = require("firebase-admin");
+
+      if (!admin.apps.length) {
+        const serviceAccount = JSON.parse(
+          serviceAccountText
+        );
+
+        admin.initializeApp({
+          credential: admin.credential.cert(serviceAccount)
+        });
+      }
+
+      const db = admin.firestore();
+      const bookingId = info.reference_id;
+
+      const bookingRef = db
+        .collection("advocateConsultations")
+        .doc(bookingId);
+
+      await db.runTransaction(async (transaction) => {
+        const existing = await transaction.get(bookingRef);
+
+        if (!existing.exists) {
+          transaction.create(bookingRef, {
+            bookingId,
+            advocateId: complaint.advocateId,
+            advocateName: complaint.advocateName,
+            customerName: complaint.name || "Consultation Customer",
+            customerMobile: complaint.mobile,
+            amount: 99,
+            currency: "INR",
+            paymentStatus: "Completed",
+            status: "New",
+            razorpayPaymentId: info.payment_id,
+            paymentLinkId: info.link_id,
+            referenceId: info.reference_id,
+            createdAt: admin.firestore.FieldValue.serverTimestamp()
+          });
+        }
+      });
+
+      return res.status(200).json({
+        ok: true,
+        paymentStatus: "Completed",
+        razorpayPaymentId: info.payment_id,
+        paymentLinkId: info.link_id,
+        referenceId: info.reference_id,
+        consultation: true,
+        bookingId
+      });
+    }
+
+    // EXISTING COMPLAINT PAYMENT RESPONSE - UNCHANGED
     return res.status(200).json({
       ok: true,
       paymentStatus: "Completed",
