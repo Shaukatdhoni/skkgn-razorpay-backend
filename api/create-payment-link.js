@@ -18,6 +18,10 @@ const PLANS = {
     amount: 29900,
     description:
       "Draft + Lodge + Feedback + Reminder + Follow-up + 1 Re-Complaint"
+  },
+  Consultation: {
+    amount: 9900,
+    description: "SK KGN TEAM Advocate Consultation - Rs. 99"
   }
 };
 
@@ -47,7 +51,7 @@ function setCors(req, res) {
   res.setHeader("Vary", "Origin");
 }
 
-// ENCRYPT COMPLAINT DATA
+// ENCRYPT DATA
 function encrypt(text, secret) {
   const key = crypto
     .createHash("sha256")
@@ -77,7 +81,6 @@ function encrypt(text, secret) {
 module.exports = async (req, res) => {
   setCors(req, res);
 
-  // Handle browser preflight request
   if (req.method === "OPTIONS") {
     return res.status(204).end();
   }
@@ -90,16 +93,22 @@ module.exports = async (req, res) => {
 
   try {
     const {
+      purpose,
       plan,
       name,
       mobile,
       subject,
       details,
+      advocateId,
+      advocateName,
       returnTo
     } = req.body || {};
 
-    // Validate selected plan
-    const selectedPlan = PLANS[plan];
+    const isConsultation = purpose === "consultation";
+
+    const selectedPlan = isConsultation
+      ? PLANS.Consultation
+      : PLANS[plan];
 
     if (!selectedPlan) {
       return res.status(400).json({
@@ -107,41 +116,87 @@ module.exports = async (req, res) => {
       });
     }
 
-    // Validate complaint details
-    if (
-      !name ||
-      !mobile ||
-      !subject ||
-      !details
-    ) {
-      return res.status(400).json({
-        error: "Required complaint details are missing"
-      });
+    let cleanName;
+    let cleanMobile;
+    let paymentData;
+
+    if (isConsultation) {
+      cleanName = String(name || "Consultation Customer").trim();
+      cleanMobile = String(mobile || "").trim();
+
+      const cleanAdvocateId = String(advocateId || "").trim();
+      const cleanAdvocateName = String(advocateName || "").trim();
+
+      if (
+        !cleanMobile ||
+        !cleanAdvocateId ||
+        !cleanAdvocateName
+      ) {
+        return res.status(400).json({
+          error: "Mobile number and advocate details are required"
+        });
+      }
+
+      if (!/^[0-9]{10,15}$/.test(cleanMobile)) {
+        return res.status(400).json({
+          error: "Enter a valid mobile number"
+        });
+      }
+
+      paymentData = {
+        purpose: "consultation",
+        name: cleanName,
+        mobile: cleanMobile,
+        advocateId: cleanAdvocateId,
+        advocateName: cleanAdvocateName,
+        amount: 99
+      };
+
+    } else {
+      // EXISTING COMPLAINT VALIDATION - UNCHANGED
+      if (
+        !name ||
+        !mobile ||
+        !subject ||
+        !details
+      ) {
+        return res.status(400).json({
+          error: "Required complaint details are missing"
+        });
+      }
+
+      cleanName = String(name).trim();
+      cleanMobile = String(mobile).trim();
+      const cleanSubject = String(subject).trim();
+      const cleanDetails = String(details).trim();
+
+      if (
+        !cleanName ||
+        !cleanMobile ||
+        !cleanSubject ||
+        !cleanDetails
+      ) {
+        return res.status(400).json({
+          error: "Complaint details cannot be empty"
+        });
+      }
+
+      if (cleanDetails.length > 1500) {
+        return res.status(400).json({
+          error: "Complaint description is too long"
+        });
+      }
+
+      paymentData = {
+        name: cleanName,
+        mobile: cleanMobile,
+        subject: cleanSubject,
+        details: cleanDetails,
+        plan: String(plan)
+      };
     }
 
-    const cleanName = String(name).trim();
-    const cleanMobile = String(mobile).trim();
-    const cleanSubject = String(subject).trim();
-    const cleanDetails = String(details).trim();
-
-    if (
-      !cleanName ||
-      !cleanMobile ||
-      !cleanSubject ||
-      !cleanDetails
-    ) {
-      return res.status(400).json({
-        error: "Complaint details cannot be empty"
-      });
-    }
-
-    if (cleanDetails.length > 1500) {
-      return res.status(400).json({
-        error: "Complaint description is too long"
-      });
-    }
-
-    // Backend environment variables
+    // BACKEND ENVIRONMENT VARIABLES
     const keyId = process.env.RAZORPAY_KEY_ID;
     const keySecret = process.env.RAZORPAY_KEY_SECRET;
     const encryptionSecret =
@@ -157,31 +212,23 @@ module.exports = async (req, res) => {
       });
     }
 
-    // Generate unique reference ID
+    // GENERATE UNIQUE REFERENCE ID
     const referenceId =
       "SKKGN" +
       Date.now().toString(36).toUpperCase() +
       crypto.randomBytes(3).toString("hex").toUpperCase();
 
-    // Encrypt complaint information
+    // ENCRYPT PAYMENT INFORMATION
     const encrypted = encrypt(
-      JSON.stringify({
-        name: cleanName,
-        mobile: cleanMobile,
-        subject: cleanSubject,
-        details: cleanDetails,
-        plan: String(plan)
-      }),
+      JSON.stringify(paymentData),
       encryptionSecret
     );
 
-    // Split encrypted data into Razorpay notes
     const chunks = encrypted.match(/.{1,240}/g) || [];
 
-    // Razorpay notes support a maximum of 15 entries
     if (chunks.length > 15) {
       return res.status(400).json({
-        error: "Complaint data is too large"
+        error: "Payment data is too large"
       });
     }
 
@@ -193,12 +240,22 @@ module.exports = async (req, res) => {
       ] = value;
     });
 
-    // Razorpay authentication
+    // RAZORPAY AUTHENTICATION
     const auth = Buffer
       .from(`${keyId}:${keySecret}`)
       .toString("base64");
 
-    // Create Razorpay Payment Link
+    // CALLBACK URL
+    let callbackUrl =
+      "https://skkgn-razorpay-backend.vercel.app/api/payment-callback";
+
+    if (isConsultation) {
+      callbackUrl += "?returnTo=advocates";
+    } else if (returnTo === "store") {
+      callbackUrl += "?returnTo=store";
+    }
+
+    // CREATE RAZORPAY PAYMENT LINK
     const razorpayResponse = await fetch(
       "https://api.razorpay.com/v1/payment_links",
       {
@@ -223,11 +280,7 @@ module.exports = async (req, res) => {
 
           notes: notes,
 
-          callback_url:
-            returnTo === "store"
-              ? "https://skkgn-razorpay-backend.vercel.app/api/payment-callback?returnTo=store"
-              : "https://skkgn-razorpay-backend.vercel.app/api/payment-callback",
-
+          callback_url: callbackUrl,
           callback_method: "get",
           reminder_enable: false
         })
