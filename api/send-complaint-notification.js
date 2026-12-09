@@ -148,8 +148,19 @@ module.exports = async (req, res) => {
       messageId: result
     });
 
+  
   } catch (error) {
-    console.error("Complaint notification error:", error);
+    console.error("Complaint notification diagnostic:", {
+      code: error.code || null,
+      message: error.message || null,
+      errorInfo: error.errorInfo || null,
+      httpResponse: error.httpResponse
+        ? {
+            statusCode: error.httpResponse.statusCode || null,
+            data: error.httpResponse.data || null
+          }
+        : null
+    });
 
     if (
       error.code === "auth/id-token-expired" ||
@@ -166,3 +177,4 @@ module.exports = async (req, res) => {
     });
   }
 };
+
