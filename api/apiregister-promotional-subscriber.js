@@ -69,7 +69,7 @@ module.exports = async (req, res) => {
     const tokenId = crypto
       .createHash("sha256")
       .update(token)
-      .digest("hex");
+      .digest("hex"); 
 
     const db = firebase.firestore();
 
