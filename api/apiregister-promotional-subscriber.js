@@ -6,7 +6,7 @@ const ALLOWED_ORIGINS = [
   "https://skkgnteam.in",
   "https://www.skkgnteam.in"
 ];
-
+ 
 function initializeFirebase() {
   if (!admin.apps.length) {
     const serviceAccountText = process.env.FIREBASE_SERVICE_ACCOUNT;
