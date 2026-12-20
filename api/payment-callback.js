@@ -25,15 +25,19 @@ module.exports = async (req, res) => {
     return res.status(405).send("Method not allowed");
   }
 
-  // EXISTING + NEW REDIRECT OPTIONS
+  // EXISTING + ANDROID APP REDIRECT OPTIONS
+  const isApp = req.query.returnTo === "app";
   const isStore = req.query.returnTo === "store";
   const isAdvocates = req.query.returnTo === "advocates";
 
-  const returnPage = isAdvocates
-    ? "https://skkgnteam.in/advocates.html"
-    : isStore
-      ? "https://skkgnteam.in/store.html"
-      : "https://skkgnteam.in/";
+  // Fixed redirect destinations only
+  const returnPage = isApp
+    ? "skkgnteam://payment-callback"
+    : isAdvocates
+      ? "https://skkgnteam.in/advocates.html"
+      : isStore
+        ? "https://skkgnteam.in/store.html"
+        : "https://skkgnteam.in/";
 
   try {
     const {
