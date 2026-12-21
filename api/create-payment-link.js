@@ -159,14 +159,17 @@ module.exports = async (req, res) => {
         });
       }
 
-      paymentData = {
-        name: cleanName,
-        mobile: cleanMobile,
-        subject: cleanSubject,
-        details: cleanDetails,
-        plan: String(plan)
-      };
-    }
+paymentData = {
+  name: cleanName,
+  mobile: cleanMobile,
+  subject: cleanSubject,
+  details: cleanDetails,
+  plan: String(plan),
+  returnTo: returnTo === "app" ? "app" : "web",
+  ...(returnTo === "app"
+    ? { claimToken: crypto.randomBytes(32).toString("hex") }
+    : {})
+};
 
     // BACKEND ENVIRONMENT VARIABLES
     const keyId = process.env.RAZORPAY_KEY_ID;
