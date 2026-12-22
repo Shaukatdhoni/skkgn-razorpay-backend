@@ -170,6 +170,7 @@ paymentData = {
     ? { claimToken: crypto.randomBytes(32).toString("hex") }
     : {})
 };
+}
 
     // BACKEND ENVIRONMENT VARIABLES
     const keyId = process.env.RAZORPAY_KEY_ID;
