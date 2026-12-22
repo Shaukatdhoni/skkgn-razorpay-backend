@@ -256,15 +256,124 @@ module.exports = async (req, res) => {
       });
     }
 
-    // EXISTING COMPLAINT PAYMENT RESPONSE - UNCHANGED
-    return res.status(200).json({
-      ok: true,
-      paymentStatus: "Completed",
-      razorpayPaymentId: info.payment_id,
-      paymentLinkId: info.link_id,
-      referenceId: info.reference_id,
-      complaint
+ 
+// ANDROID APP PAID COMPLAINT
+if (complaint.returnTo === "app") {
+  const planAmounts = {
+    Basic: 9900,
+    Advance: 19900,
+    Premium: 29900
+  };
+
+  const expectedAmount = planAmounts[complaint.plan];
+
+  if (
+    !expectedAmount ||
+    link.amount !== expectedAmount ||
+    link.amount_paid < expectedAmount ||
+    !info.payment_id ||
+    !complaint.claimToken ||
+    !/^[a-f0-9]{64}$/i.test(complaint.claimToken) ||
+    !complaint.name ||
+    !complaint.mobile ||
+    !complaint.subject ||
+    !complaint.details
+  ) {
+    return res.status(400).json({
+      error: "App complaint payment verification failed"
     });
+  }
+
+  const serviceAccountText =
+    process.env.FIREBASE_SERVICE_ACCOUNT;
+
+  if (!serviceAccountText) {
+    return res.status(500).json({
+      error: "Firebase service account is missing"
+    });
+  }
+
+  const admin = require("firebase-admin");
+
+  if (!admin.apps.length) {
+    admin.initializeApp({
+      credential: admin.credential.cert(
+        JSON.parse(serviceAccountText)
+      )
+    });
+  }
+
+  const db = admin.firestore();
+  const complaintId = "SKKGN-" + info.reference_id;
+  const complaintRef = db
+    .collection("complaints")
+    .doc(info.reference_id);
+
+  const claimTokenHash = crypto
+    .createHash("sha256")
+    .update(complaint.claimToken)
+    .digest("hex");
+
+  await db.runTransaction(async (transaction) => {
+    const existing = await transaction.get(complaintRef);
+
+    if (!existing.exists) {
+      transaction.create(complaintRef, {
+        complaintId,
+        name: complaint.name,
+        mobile: complaint.mobile,
+        email: complaint.email || "",
+        subject: complaint.subject,
+        details: complaint.details,
+        complaintType: "Personal Complaint",
+        category: complaint.category || "Public Grievance",
+        state: complaint.state || "",
+        district: complaint.district || "",
+        village: complaint.village || "",
+        department: complaint.department || "",
+        plan: complaint.plan,
+        status: "Submitted",
+        paymentStatus: "Completed",
+        razorpayPaymentId: info.payment_id,
+        paymentLinkId: info.link_id,
+        referenceId: info.reference_id,
+        claimTokenHash,
+        createdAt:
+          admin.firestore.FieldValue.serverTimestamp()
+      });
+    } else {
+      const saved = existing.data();
+
+      if (
+        saved.razorpayPaymentId !== info.payment_id ||
+        saved.claimTokenHash !== claimTokenHash
+      ) {
+        throw new Error("Payment reference conflict");
+      }
+    }
+  });
+
+  return res.status(200).json({
+    ok: true,
+    paymentStatus: "Completed",
+    razorpayPaymentId: info.payment_id,
+    paymentLinkId: info.link_id,
+    referenceId: info.reference_id,
+    complaintId,
+    claimToken: complaint.claimToken,
+    complaint
+  });
+}
+
+// EXISTING WEBSITE COMPLAINT PAYMENT RESPONSE
+return res.status(200).json({
+  ok: true,
+  paymentStatus: "Completed",
+  razorpayPaymentId: info.payment_id,
+  paymentLinkId: info.link_id,
+  referenceId: info.reference_id,
+  complaint
+});
 
   } catch (e) {
     console.error("Payment verification error:", e);
