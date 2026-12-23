@@ -1,3 +1,4 @@
+
 const crypto = require("crypto");
 
 function setCors(req, res) {
@@ -18,30 +19,20 @@ function setCors(req, res) {
 }
 
 function sign(value, secret) {
-  return crypto
-    .createHmac("sha256", secret)
+  return crypto.createHmac("sha256", secret)
     .update(value)
     .digest("hex");
 }
 
 function safeEqual(a, b) {
   if (!a || !b) return false;
-
   const x = Buffer.from(a);
   const y = Buffer.from(b);
-
-  return (
-    x.length === y.length &&
-    crypto.timingSafeEqual(x, y)
-  );
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
 }
 
 function decrypt(text, secret) {
-  const key = crypto
-    .createHash("sha256")
-    .update(secret)
-    .digest();
-
+  const key = crypto.createHash("sha256").update(secret).digest();
   const [ivB64, tagB64, encB64] = text.split(".");
 
   if (!ivB64 || !tagB64 || !encB64) {
@@ -63,8 +54,7 @@ function decrypt(text, secret) {
 }
 
 function getFirebaseAdmin() {
-  const serviceAccountText =
-    process.env.FIREBASE_SERVICE_ACCOUNT;
+  const serviceAccountText = process.env.FIREBASE_SERVICE_ACCOUNT;
 
   if (!serviceAccountText) {
     throw new Error("Firebase service account is missing");
@@ -91,9 +81,7 @@ module.exports = async (req, res) => {
   }
 
   if (req.method !== "GET") {
-    return res.status(405).json({
-      error: "Method not allowed"
-    });
+    return res.status(405).json({ error: "Method not allowed" });
   }
 
   try {
@@ -101,9 +89,7 @@ module.exports = async (req, res) => {
     const dot = token.lastIndexOf(".");
 
     if (dot < 1) {
-      return res.status(400).json({
-        error: "Invalid token"
-      });
+      return res.status(400).json({ error: "Invalid token" });
     }
 
     const payload = token.slice(0, dot);
@@ -114,21 +100,12 @@ module.exports = async (req, res) => {
     const keyId = process.env.RAZORPAY_KEY_ID;
     const keySecret = process.env.RAZORPAY_KEY_SECRET;
 
-    if (
-      !tokenSecret ||
-      !encryptionSecret ||
-      !keyId ||
-      !keySecret
-    ) {
-      return res.status(500).json({
-        error: "Server secrets are missing"
-      });
+    if (!tokenSecret || !encryptionSecret || !keyId || !keySecret) {
+      return res.status(500).json({ error: "Server secrets are missing" });
     }
 
     if (!safeEqual(sign(payload, tokenSecret), signature)) {
-      return res.status(401).json({
-        error: "Invalid verification token"
-      });
+      return res.status(401).json({ error: "Invalid verification token" });
     }
 
     const info = JSON.parse(
@@ -136,36 +113,26 @@ module.exports = async (req, res) => {
     );
 
     if (!info.exp || Date.now() > info.exp) {
-      return res.status(401).json({
-        error: "Verification token expired"
-      });
+      return res.status(401).json({ error: "Verification token expired" });
     }
 
     if (!info.link_id || !info.reference_id) {
-      return res.status(400).json({
-        error: "Invalid payment details"
-      });
+      return res.status(400).json({ error: "Invalid payment details" });
     }
 
-    const auth = Buffer.from(
-      `${keyId}:${keySecret}`
-    ).toString("base64");
+    const auth = Buffer.from(`${keyId}:${keySecret}`).toString("base64");
 
     const razorpayResponse = await fetch(
       `https://api.razorpay.com/v1/payment_links/${encodeURIComponent(info.link_id)}`,
       {
-        headers: {
-          Authorization: `Basic ${auth}`
-        }
+        headers: { Authorization: `Basic ${auth}` }
       }
     );
 
     const link = await razorpayResponse.json();
 
     if (!razorpayResponse.ok) {
-      return res.status(502).json({
-        error: "Could not verify Payment Link"
-      });
+      return res.status(502).json({ error: "Could not verify Payment Link" });
     }
 
     if (
@@ -173,36 +140,26 @@ module.exports = async (req, res) => {
       link.reference_id !== info.reference_id ||
       link.amount_paid < link.amount
     ) {
-      return res.status(400).json({
-        error: "Payment is not verified"
-      });
+      return res.status(400).json({ error: "Payment is not verified" });
     }
 
     const notes = link.notes || {};
 
     const encrypted = Object.keys(notes)
       .filter(key => /^skkgn_\d+$/.test(key))
-      .sort((a, b) => {
-        return Number(a.split("_")[1]) -
-          Number(b.split("_")[1]);
-      })
+      .sort((a, b) => Number(a.split("_")[1]) - Number(b.split("_")[1]))
       .map(key => notes[key])
       .join("");
 
     if (!encrypted) {
-      return res.status(400).json({
-        error: "Payment data not found"
-      });
+      return res.status(400).json({ error: "Payment data not found" });
     }
 
-    const complaint = JSON.parse(
-      decrypt(encrypted, encryptionSecret)
-    );
+    const complaint = JSON.parse(decrypt(encrypted, encryptionSecret));
 
     // CONSULTATION PAYMENT
     if (complaint.purpose === "consultation") {
-      const isDirectAppBooking =
-        complaint.returnTo === "app";
+      const isDirectAppBooking = complaint.returnTo === "app";
 
       const validCustomer =
         typeof complaint.name === "string" &&
@@ -210,19 +167,14 @@ module.exports = async (req, res) => {
         typeof complaint.mobile === "string" &&
         /^[0-9]{10,15}$/.test(complaint.mobile);
 
-      const validConsultation =
-        isDirectAppBooking
-          ? (
-              typeof complaint.reason === "string" &&
-              complaint.reason.trim().length > 0 &&
-              complaint.reason.trim().length <= 1000
-            )
-          : (
-              typeof complaint.advocateId === "string" &&
-              complaint.advocateId.trim().length > 0 &&
-              typeof complaint.advocateName === "string" &&
-              complaint.advocateName.trim().length > 0
-            );
+      const validConsultation = isDirectAppBooking
+        ? typeof complaint.reason === "string" &&
+          complaint.reason.trim().length > 0 &&
+          complaint.reason.trim().length <= 1000
+        : typeof complaint.advocateId === "string" &&
+          complaint.advocateId.trim().length > 0 &&
+          typeof complaint.advocateName === "string" &&
+          complaint.advocateName.trim().length > 0;
 
       if (
         link.amount !== 9900 ||
@@ -240,26 +192,18 @@ module.exports = async (req, res) => {
       const db = admin.firestore();
       const bookingId = info.reference_id;
 
-      const bookingRef = db
-        .collection("advocateConsultations")
-        .doc(bookingId);
+      const bookingRef = db.collection("advocateConsultations").doc(bookingId);
 
       const bookingData = {
         bookingId,
         bookingType: isDirectAppBooking
           ? "Direct Consultation"
           : "Advocate Consultation",
-        advocateId: isDirectAppBooking
-          ? null
-          : complaint.advocateId,
-        advocateName: isDirectAppBooking
-          ? "SK KGN TEAM"
-          : complaint.advocateName,
+        advocateId: isDirectAppBooking ? null : complaint.advocateId,
+        advocateName: isDirectAppBooking ? "SK KGN TEAM" : complaint.advocateName,
         customerName: complaint.name.trim(),
         customerMobile: complaint.mobile,
-        consultationReason: isDirectAppBooking
-          ? complaint.reason.trim()
-          : "",
+        consultationReason: isDirectAppBooking ? complaint.reason.trim() : "",
         amount: 99,
         currency: "INR",
         paymentStatus: "Completed",
@@ -270,7 +214,7 @@ module.exports = async (req, res) => {
         createdAt: admin.firestore.FieldValue.serverTimestamp()
       };
 
-      await db.runTransaction(async (transaction) => {
+      await db.runTransaction(async transaction => {
         const existing = await transaction.get(bookingRef);
 
         if (!existing.exists) {
@@ -308,6 +252,8 @@ module.exports = async (req, res) => {
 
       const expectedAmount = planAmounts[complaint.plan];
 
+      const complaintType = complaint.complaintType;
+
       if (
         !expectedAmount ||
         link.amount !== expectedAmount ||
@@ -315,10 +261,15 @@ module.exports = async (req, res) => {
         !info.payment_id ||
         !complaint.claimToken ||
         !/^[a-f0-9]{64}$/i.test(complaint.claimToken) ||
-        !complaint.name ||
-        !complaint.mobile ||
-        !complaint.subject ||
-        !complaint.details
+        typeof complaint.name !== "string" ||
+        !complaint.name.trim() ||
+        typeof complaint.mobile !== "string" ||
+        !/^[6-9][0-9]{9}$/.test(complaint.mobile) ||
+        typeof complaint.subject !== "string" ||
+        !complaint.subject.trim() ||
+        typeof complaint.details !== "string" ||
+        !complaint.details.trim() ||
+        !["Public Complaint", "Private Complaint"].includes(complaintType)
       ) {
         return res.status(400).json({
           error: "App complaint payment verification failed"
@@ -329,29 +280,26 @@ module.exports = async (req, res) => {
       const db = admin.firestore();
 
       const complaintId = "SKKGN-" + info.reference_id;
-
-      const complaintRef = db
-        .collection("complaints")
-        .doc(info.reference_id);
+      const complaintRef = db.collection("complaints").doc(info.reference_id);
 
       const claimTokenHash = crypto
         .createHash("sha256")
         .update(complaint.claimToken)
         .digest("hex");
 
-      await db.runTransaction(async (transaction) => {
+      await db.runTransaction(async transaction => {
         const existing = await transaction.get(complaintRef);
 
         if (!existing.exists) {
           transaction.create(complaintRef, {
             complaintId,
-            name: complaint.name,
+            name: complaint.name.trim(),
             mobile: complaint.mobile,
             email: complaint.email || "",
             subject: complaint.subject,
             details: complaint.details,
-            complaintType: "Personal Complaint",
-            category: complaint.category || "Public Grievance",
+            complaintType,
+            category: complaint.category || complaintType,
             state: complaint.state || "",
             district: complaint.district || "",
             village: complaint.village || "",
@@ -363,8 +311,7 @@ module.exports = async (req, res) => {
             paymentLinkId: info.link_id,
             referenceId: info.reference_id,
             claimTokenHash,
-            createdAt:
-              admin.firestore.FieldValue.serverTimestamp()
+            createdAt: admin.firestore.FieldValue.serverTimestamp()
           });
         } else {
           const saved = existing.data();
