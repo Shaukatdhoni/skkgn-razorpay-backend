@@ -16,11 +16,10 @@ const PLANS = {
   },
   Consultation: {
     amount: 9900,
-    description: "SK KGN TEAM Advocate Consultation - Rs. 99"
+    description: "SK KGN TEAM Direct Consultation - Rs. 99"
   }
 };
 
-// CORS CONFIGURATION
 function setCors(req, res) {
   const allowedOrigins = [
     "https://skkgnteam.in",
@@ -38,7 +37,6 @@ function setCors(req, res) {
   res.setHeader("Vary", "Origin");
 }
 
-// ENCRYPT DATA
 function encrypt(text, secret) {
   const key = crypto
     .createHash("sha256")
@@ -86,12 +84,14 @@ module.exports = async (req, res) => {
       mobile,
       subject,
       details,
+      reason,
       advocateId,
       advocateName,
       returnTo
     } = req.body || {};
 
     const isConsultation = purpose === "consultation";
+    const isAppBooking = isConsultation && returnTo === "app";
 
     const selectedPlan = isConsultation
       ? PLANS.Consultation
@@ -107,16 +107,14 @@ module.exports = async (req, res) => {
     let cleanMobile;
     let paymentData;
 
+    // DIRECT APP CONSULTATION / EXISTING WEBSITE CONSULTATION
     if (isConsultation) {
-      cleanName = String(name || "Consultation Customer").trim();
+      cleanName = String(name || "").trim();
       cleanMobile = String(mobile || "").trim();
 
-      const cleanAdvocateId = String(advocateId || "").trim();
-      const cleanAdvocateName = String(advocateName || "").trim();
-
-      if (!cleanMobile || !cleanAdvocateId || !cleanAdvocateName) {
+      if (!cleanName || !cleanMobile) {
         return res.status(400).json({
-          error: "Mobile number and advocate details are required"
+          error: "Name and mobile number are required"
         });
       }
 
@@ -126,16 +124,47 @@ module.exports = async (req, res) => {
         });
       }
 
-      paymentData = {
-        purpose: "consultation",
-        name: cleanName,
-        mobile: cleanMobile,
-        advocateId: cleanAdvocateId,
-        advocateName: cleanAdvocateName,
-        amount: 99
-      };
+      if (isAppBooking) {
+        const cleanReason = String(reason || "").trim();
+
+        if (!cleanReason || cleanReason.length > 1000) {
+          return res.status(400).json({
+            error: "Enter consultation reason (maximum 1000 characters)"
+          });
+        }
+
+        paymentData = {
+          purpose: "consultation",
+          name: cleanName,
+          mobile: cleanMobile,
+          reason: cleanReason,
+          returnTo: "app",
+          amount: 99
+        };
+
+      } else {
+        // Existing website advocate consultation remains supported.
+        const cleanAdvocateId = String(advocateId || "").trim();
+        const cleanAdvocateName = String(advocateName || "").trim();
+
+        if (!cleanAdvocateId || !cleanAdvocateName) {
+          return res.status(400).json({
+            error: "Advocate details are required"
+          });
+        }
+
+        paymentData = {
+          purpose: "consultation",
+          name: cleanName,
+          mobile: cleanMobile,
+          advocateId: cleanAdvocateId,
+          advocateName: cleanAdvocateName,
+          amount: 99
+        };
+      }
 
     } else {
+      // COMPLAINT PAYMENT
       if (!name || !mobile || !subject || !details) {
         return res.status(400).json({
           error: "Required complaint details are missing"
@@ -144,6 +173,7 @@ module.exports = async (req, res) => {
 
       cleanName = String(name).trim();
       cleanMobile = String(mobile).trim();
+
       const cleanSubject = String(subject).trim();
       const cleanDetails = String(details).trim();
 
@@ -153,26 +183,34 @@ module.exports = async (req, res) => {
         });
       }
 
+      if (!/^[0-9]{10,15}$/.test(cleanMobile)) {
+        return res.status(400).json({
+          error: "Enter a valid mobile number"
+        });
+      }
+
       if (cleanDetails.length > 1500) {
         return res.status(400).json({
           error: "Complaint description is too long"
         });
       }
 
-paymentData = {
-  name: cleanName,
-  mobile: cleanMobile,
-  subject: cleanSubject,
-  details: cleanDetails,
-  plan: String(plan),
-  returnTo: returnTo === "app" ? "app" : "web",
-  ...(returnTo === "app"
-    ? { claimToken: crypto.randomBytes(32).toString("hex") }
-    : {})
-};
-}
+      paymentData = {
+        name: cleanName,
+        mobile: cleanMobile,
+        subject: cleanSubject,
+        details: cleanDetails,
+        plan: String(plan),
+        returnTo: returnTo === "app" ? "app" : "web",
+        ...(returnTo === "app"
+          ? {
+              claimToken: crypto.randomBytes(32).toString("hex")
+            }
+          : {})
+      };
+    }
 
-    // BACKEND ENVIRONMENT VARIABLES
+    // ENVIRONMENT VARIABLES
     const keyId = process.env.RAZORPAY_KEY_ID;
     const keySecret = process.env.RAZORPAY_KEY_SECRET;
     const encryptionSecret = process.env.COMPLAINT_ENCRYPTION_SECRET;
@@ -183,13 +221,13 @@ paymentData = {
       });
     }
 
-    // GENERATE UNIQUE REFERENCE ID
+    // UNIQUE REFERENCE ID
     const referenceId =
       "SKKGN" +
       Date.now().toString(36).toUpperCase() +
       crypto.randomBytes(3).toString("hex").toUpperCase();
 
-    // ENCRYPT PAYMENT INFORMATION
+    // ENCRYPT PAYMENT DATA
     const encrypted = encrypt(
       JSON.stringify(paymentData),
       encryptionSecret
@@ -247,7 +285,7 @@ paymentData = {
             name: cleanName,
             contact: cleanMobile
           },
-          notes: notes,
+          notes,
           callback_url: callbackUrl,
           callback_method: "get",
           reminder_enable: false
@@ -277,7 +315,7 @@ paymentData = {
       ok: true,
       shortUrl: data.short_url,
       paymentLinkId: data.id,
-      referenceId: referenceId
+      referenceId
     });
 
   } catch (error) {
