@@ -1,25 +1,5 @@
 const crypto = require("crypto");
 
-const PLANS = {
-  Basic: {
-    amount: 9900,
-    description: "Basic Service Professional Complaint Draft"
-  },
-  Advance: {
-    amount: 19900,
-    description: "Advance Service Professional Complaint"
-  },
-  Premium: {
-    amount: 29900,
-    description:
-      "Draft + Lodge + Feedback + Reminder + Follow-up + 1 Re-Complaint"
-  },
-  Consultation: {
-    amount: 9900,
-    description: "SK KGN TEAM Direct Consultation - Rs. 99"
-  }
-};
-
 function setCors(req, res) {
   const allowedOrigins = [
     "https://skkgnteam.in",
@@ -32,35 +12,75 @@ function setCors(req, res) {
     res.setHeader("Access-Control-Allow-Origin", origin);
   }
 
-  res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
+  res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type");
   res.setHeader("Vary", "Origin");
 }
 
-function encrypt(text, secret) {
+function sign(value, secret) {
+  return crypto
+    .createHmac("sha256", secret)
+    .update(value)
+    .digest("hex");
+}
+
+function safeEqual(a, b) {
+  if (!a || !b) return false;
+
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+
+  return (
+    x.length === y.length &&
+    crypto.timingSafeEqual(x, y)
+  );
+}
+
+function decrypt(text, secret) {
   const key = crypto
     .createHash("sha256")
     .update(secret)
     .digest();
 
-  const iv = crypto.randomBytes(12);
+  const [ivB64, tagB64, encB64] = text.split(".");
 
-  const cipher = crypto.createCipheriv(
+  if (!ivB64 || !tagB64 || !encB64) {
+    throw new Error("Invalid encrypted payment data");
+  }
+
+  const decipher = crypto.createDecipheriv(
     "aes-256-gcm",
     key,
-    iv
+    Buffer.from(ivB64, "base64url")
   );
 
-  const encrypted = Buffer.concat([
-    cipher.update(text, "utf8"),
-    cipher.final()
-  ]);
+  decipher.setAuthTag(Buffer.from(tagB64, "base64url"));
 
-  return [
-    iv.toString("base64url"),
-    cipher.getAuthTag().toString("base64url"),
-    encrypted.toString("base64url")
-  ].join(".");
+  return Buffer.concat([
+    decipher.update(Buffer.from(encB64, "base64url")),
+    decipher.final()
+  ]).toString("utf8");
+}
+
+function getFirebaseAdmin() {
+  const serviceAccountText =
+    process.env.FIREBASE_SERVICE_ACCOUNT;
+
+  if (!serviceAccountText) {
+    throw new Error("Firebase service account is missing");
+  }
+
+  const admin = require("firebase-admin");
+
+  if (!admin.apps.length) {
+    admin.initializeApp({
+      credential: admin.credential.cert(
+        JSON.parse(serviceAccountText)
+      )
+    });
+  }
+
+  return admin;
 }
 
 module.exports = async (req, res) => {
@@ -70,259 +90,321 @@ module.exports = async (req, res) => {
     return res.status(204).end();
   }
 
-  if (req.method !== "POST") {
+  if (req.method !== "GET") {
     return res.status(405).json({
       error: "Method not allowed"
     });
   }
 
   try {
-    const {
-      purpose,
-      plan,
-      name,
-      mobile,
-      subject,
-      details,
-      reason,
-      advocateId,
-      advocateName,
-      returnTo
-    } = req.body || {};
+    const token = String(req.query.token || "");
+    const dot = token.lastIndexOf(".");
 
-    const isConsultation = purpose === "consultation";
-    const isAppBooking = isConsultation && returnTo === "app";
-
-    const selectedPlan = isConsultation
-      ? PLANS.Consultation
-      : PLANS[plan];
-
-    if (!selectedPlan) {
+    if (dot < 1) {
       return res.status(400).json({
-        error: "Invalid plan selected"
+        error: "Invalid token"
       });
     }
 
-    let cleanName;
-    let cleanMobile;
-    let paymentData;
+    const payload = token.slice(0, dot);
+    const signature = token.slice(dot + 1);
 
-    // DIRECT APP CONSULTATION / EXISTING WEBSITE CONSULTATION
-    if (isConsultation) {
-      cleanName = String(name || "").trim();
-      cleanMobile = String(mobile || "").trim();
-
-      if (!cleanName || !cleanMobile) {
-        return res.status(400).json({
-          error: "Name and mobile number are required"
-        });
-      }
-
-      if (!/^[0-9]{10,15}$/.test(cleanMobile)) {
-        return res.status(400).json({
-          error: "Enter a valid mobile number"
-        });
-      }
-
-      if (isAppBooking) {
-        const cleanReason = String(reason || "").trim();
-
-        if (!cleanReason || cleanReason.length > 1000) {
-          return res.status(400).json({
-            error: "Enter consultation reason (maximum 1000 characters)"
-          });
-        }
-
-        paymentData = {
-          purpose: "consultation",
-          name: cleanName,
-          mobile: cleanMobile,
-          reason: cleanReason,
-          returnTo: "app",
-          amount: 99
-        };
-
-      } else {
-        // Existing website advocate consultation remains supported.
-        const cleanAdvocateId = String(advocateId || "").trim();
-        const cleanAdvocateName = String(advocateName || "").trim();
-
-        if (!cleanAdvocateId || !cleanAdvocateName) {
-          return res.status(400).json({
-            error: "Advocate details are required"
-          });
-        }
-
-        paymentData = {
-          purpose: "consultation",
-          name: cleanName,
-          mobile: cleanMobile,
-          advocateId: cleanAdvocateId,
-          advocateName: cleanAdvocateName,
-          amount: 99
-        };
-      }
-
-    } else {
-      // COMPLAINT PAYMENT
-      if (!name || !mobile || !subject || !details) {
-        return res.status(400).json({
-          error: "Required complaint details are missing"
-        });
-      }
-
-      cleanName = String(name).trim();
-      cleanMobile = String(mobile).trim();
-
-      const cleanSubject = String(subject).trim();
-      const cleanDetails = String(details).trim();
-
-      if (!cleanName || !cleanMobile || !cleanSubject || !cleanDetails) {
-        return res.status(400).json({
-          error: "Complaint details cannot be empty"
-        });
-      }
-
-      if (!/^[0-9]{10,15}$/.test(cleanMobile)) {
-        return res.status(400).json({
-          error: "Enter a valid mobile number"
-        });
-      }
-
-      if (cleanDetails.length > 1500) {
-        return res.status(400).json({
-          error: "Complaint description is too long"
-        });
-      }
-
-      paymentData = {
-        name: cleanName,
-        mobile: cleanMobile,
-        subject: cleanSubject,
-        details: cleanDetails,
-        plan: String(plan),
-        returnTo: returnTo === "app" ? "app" : "web",
-        ...(returnTo === "app"
-          ? {
-              claimToken: crypto.randomBytes(32).toString("hex")
-            }
-          : {})
-      };
-    }
-
-    // ENVIRONMENT VARIABLES
+    const tokenSecret = process.env.CALLBACK_TOKEN_SECRET;
+    const encryptionSecret = process.env.COMPLAINT_ENCRYPTION_SECRET;
     const keyId = process.env.RAZORPAY_KEY_ID;
     const keySecret = process.env.RAZORPAY_KEY_SECRET;
-    const encryptionSecret = process.env.COMPLAINT_ENCRYPTION_SECRET;
 
-    if (!keyId || !keySecret || !encryptionSecret) {
+    if (
+      !tokenSecret ||
+      !encryptionSecret ||
+      !keyId ||
+      !keySecret
+    ) {
       return res.status(500).json({
-        error: "Server environment variables are missing"
+        error: "Server secrets are missing"
       });
     }
 
-    // UNIQUE REFERENCE ID
-    const referenceId =
-      "SKKGN" +
-      Date.now().toString(36).toUpperCase() +
-      crypto.randomBytes(3).toString("hex").toUpperCase();
+    if (!safeEqual(sign(payload, tokenSecret), signature)) {
+      return res.status(401).json({
+        error: "Invalid verification token"
+      });
+    }
 
-    // ENCRYPT PAYMENT DATA
-    const encrypted = encrypt(
-      JSON.stringify(paymentData),
-      encryptionSecret
+    const info = JSON.parse(
+      Buffer.from(payload, "base64url").toString("utf8")
     );
 
-    const chunks = encrypted.match(/.{1,240}/g) || [];
-
-    if (chunks.length > 15) {
-      return res.status(400).json({
-        error: "Payment data is too large"
+    if (!info.exp || Date.now() > info.exp) {
+      return res.status(401).json({
+        error: "Verification token expired"
       });
     }
 
-    const notes = {};
-
-    chunks.forEach((value, index) => {
-      notes[
-        "skkgn_" + String(index + 1).padStart(2, "0")
-      ] = value;
-    });
-
-    // RAZORPAY AUTHENTICATION
-    const auth = Buffer
-      .from(`${keyId}:${keySecret}`)
-      .toString("base64");
-
-    // CALLBACK URL
-    let callbackUrl =
-      "https://skkgn-razorpay-backend.vercel.app/api/payment-callback";
-
-    if (returnTo === "app") {
-      callbackUrl += "?returnTo=app";
-    } else if (isConsultation) {
-      callbackUrl += "?returnTo=advocates";
-    } else if (returnTo === "store") {
-      callbackUrl += "?returnTo=store";
+    if (!info.link_id || !info.reference_id) {
+      return res.status(400).json({
+        error: "Invalid payment details"
+      });
     }
 
-    // CREATE RAZORPAY PAYMENT LINK
+    const auth = Buffer.from(
+      `${keyId}:${keySecret}`
+    ).toString("base64");
+
     const razorpayResponse = await fetch(
-      "https://api.razorpay.com/v1/payment_links",
+      `https://api.razorpay.com/v1/payment_links/${encodeURIComponent(info.link_id)}`,
       {
-        method: "POST",
         headers: {
-          "Authorization": `Basic ${auth}`,
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-          amount: selectedPlan.amount,
-          currency: "INR",
-          accept_partial: false,
-          reference_id: referenceId,
-          description: selectedPlan.description,
-          customer: {
-            name: cleanName,
-            contact: cleanMobile
-          },
-          notes,
-          callback_url: callbackUrl,
-          callback_method: "get",
-          reminder_enable: false
-        })
+          Authorization: `Basic ${auth}`
+        }
       }
     );
 
-    const data = await razorpayResponse.json();
+    const link = await razorpayResponse.json();
 
     if (!razorpayResponse.ok) {
-      console.error("Razorpay API Error:", data);
-
-      return res.status(razorpayResponse.status).json({
-        error:
-          data.error?.description ||
-          "Razorpay Payment Link creation failed"
-      });
-    }
-
-    if (!data.short_url || !data.id) {
       return res.status(502).json({
-        error: "Invalid response from Razorpay"
+        error: "Could not verify Payment Link"
       });
     }
 
+    if (
+      link.status !== "paid" ||
+      link.reference_id !== info.reference_id ||
+      link.amount_paid < link.amount
+    ) {
+      return res.status(400).json({
+        error: "Payment is not verified"
+      });
+    }
+
+    const notes = link.notes || {};
+
+    const encrypted = Object.keys(notes)
+      .filter(key => /^skkgn_\d+$/.test(key))
+      .sort((a, b) => {
+        return Number(a.split("_")[1]) -
+          Number(b.split("_")[1]);
+      })
+      .map(key => notes[key])
+      .join("");
+
+    if (!encrypted) {
+      return res.status(400).json({
+        error: "Payment data not found"
+      });
+    }
+
+    const complaint = JSON.parse(
+      decrypt(encrypted, encryptionSecret)
+    );
+
+    // CONSULTATION PAYMENT
+    if (complaint.purpose === "consultation") {
+      const isDirectAppBooking =
+        complaint.returnTo === "app";
+
+      const validCustomer =
+        typeof complaint.name === "string" &&
+        complaint.name.trim().length > 0 &&
+        typeof complaint.mobile === "string" &&
+        /^[0-9]{10,15}$/.test(complaint.mobile);
+
+      const validConsultation =
+        isDirectAppBooking
+          ? (
+              typeof complaint.reason === "string" &&
+              complaint.reason.trim().length > 0 &&
+              complaint.reason.trim().length <= 1000
+            )
+          : (
+              typeof complaint.advocateId === "string" &&
+              complaint.advocateId.trim().length > 0 &&
+              typeof complaint.advocateName === "string" &&
+              complaint.advocateName.trim().length > 0
+            );
+
+      if (
+        link.amount !== 9900 ||
+        link.amount_paid < 9900 ||
+        !info.payment_id ||
+        !validCustomer ||
+        !validConsultation
+      ) {
+        return res.status(400).json({
+          error: "Consultation payment verification failed"
+        });
+      }
+
+      const admin = getFirebaseAdmin();
+      const db = admin.firestore();
+      const bookingId = info.reference_id;
+
+      const bookingRef = db
+        .collection("advocateConsultations")
+        .doc(bookingId);
+
+      const bookingData = {
+        bookingId,
+        bookingType: isDirectAppBooking
+          ? "Direct Consultation"
+          : "Advocate Consultation",
+        advocateId: isDirectAppBooking
+          ? null
+          : complaint.advocateId,
+        advocateName: isDirectAppBooking
+          ? "SK KGN TEAM"
+          : complaint.advocateName,
+        customerName: complaint.name.trim(),
+        customerMobile: complaint.mobile,
+        consultationReason: isDirectAppBooking
+          ? complaint.reason.trim()
+          : "",
+        amount: 99,
+        currency: "INR",
+        paymentStatus: "Completed",
+        status: "New",
+        razorpayPaymentId: info.payment_id,
+        paymentLinkId: info.link_id,
+        referenceId: info.reference_id,
+        createdAt: admin.firestore.FieldValue.serverTimestamp()
+      };
+
+      await db.runTransaction(async (transaction) => {
+        const existing = await transaction.get(bookingRef);
+
+        if (!existing.exists) {
+          transaction.create(bookingRef, bookingData);
+        } else {
+          const saved = existing.data();
+
+          if (
+            saved.razorpayPaymentId !== info.payment_id ||
+            saved.paymentLinkId !== info.link_id
+          ) {
+            throw new Error("Consultation booking reference conflict");
+          }
+        }
+      });
+
+      return res.status(200).json({
+        ok: true,
+        paymentStatus: "Completed",
+        razorpayPaymentId: info.payment_id,
+        paymentLinkId: info.link_id,
+        referenceId: info.reference_id,
+        consultation: true,
+        bookingId
+      });
+    }
+
+    // ANDROID APP PAID COMPLAINT
+    if (complaint.returnTo === "app") {
+      const planAmounts = {
+        Basic: 9900,
+        Advance: 19900,
+        Premium: 29900
+      };
+
+      const expectedAmount = planAmounts[complaint.plan];
+
+      if (
+        !expectedAmount ||
+        link.amount !== expectedAmount ||
+        link.amount_paid < expectedAmount ||
+        !info.payment_id ||
+        !complaint.claimToken ||
+        !/^[a-f0-9]{64}$/i.test(complaint.claimToken) ||
+        !complaint.name ||
+        !complaint.mobile ||
+        !complaint.subject ||
+        !complaint.details
+      ) {
+        return res.status(400).json({
+          error: "App complaint payment verification failed"
+        });
+      }
+
+      const admin = getFirebaseAdmin();
+      const db = admin.firestore();
+
+      const complaintId = "SKKGN-" + info.reference_id;
+
+      const complaintRef = db
+        .collection("complaints")
+        .doc(info.reference_id);
+
+      const claimTokenHash = crypto
+        .createHash("sha256")
+        .update(complaint.claimToken)
+        .digest("hex");
+
+      await db.runTransaction(async (transaction) => {
+        const existing = await transaction.get(complaintRef);
+
+        if (!existing.exists) {
+          transaction.create(complaintRef, {
+            complaintId,
+            name: complaint.name,
+            mobile: complaint.mobile,
+            email: complaint.email || "",
+            subject: complaint.subject,
+            details: complaint.details,
+            complaintType: "Personal Complaint",
+            category: complaint.category || "Public Grievance",
+            state: complaint.state || "",
+            district: complaint.district || "",
+            village: complaint.village || "",
+            department: complaint.department || "",
+            plan: complaint.plan,
+            status: "Submitted",
+            paymentStatus: "Completed",
+            razorpayPaymentId: info.payment_id,
+            paymentLinkId: info.link_id,
+            referenceId: info.reference_id,
+            claimTokenHash,
+            createdAt:
+              admin.firestore.FieldValue.serverTimestamp()
+          });
+        } else {
+          const saved = existing.data();
+
+          if (
+            saved.razorpayPaymentId !== info.payment_id ||
+            saved.claimTokenHash !== claimTokenHash
+          ) {
+            throw new Error("Payment reference conflict");
+          }
+        }
+      });
+
+      return res.status(200).json({
+        ok: true,
+        paymentStatus: "Completed",
+        razorpayPaymentId: info.payment_id,
+        paymentLinkId: info.link_id,
+        referenceId: info.reference_id,
+        complaintId,
+        claimToken: complaint.claimToken,
+        complaint
+      });
+    }
+
+    // EXISTING WEBSITE COMPLAINT PAYMENT RESPONSE
     return res.status(200).json({
       ok: true,
-      shortUrl: data.short_url,
-      paymentLinkId: data.id,
-      referenceId
+      paymentStatus: "Completed",
+      razorpayPaymentId: info.payment_id,
+      paymentLinkId: info.link_id,
+      referenceId: info.reference_id,
+      complaint
     });
 
-  } catch (error) {
-    console.error("Create Payment Link Error:", error);
+  } catch (e) {
+    console.error("Payment verification error:", e);
 
     return res.status(500).json({
-      error: "Internal server error"
+      error: "Verification failed"
     });
   }
 };
