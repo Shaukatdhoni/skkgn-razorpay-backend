@@ -19,7 +19,6 @@ function initFirebase() {
 
 module.exports = async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store");
-
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type");
@@ -65,9 +64,7 @@ module.exports = async function handler(req, res) {
       });
     }
 
-    const doc = snapshot.docs[0];
-    const data = doc.data();
-
+    const data = snapshot.docs[0].data();
     const savedHash = data.claimTokenHash;
 
     if (
@@ -105,8 +102,9 @@ module.exports = async function handler(req, res) {
       paymentStatus: data.paymentStatus || "Unknown",
       subject: data.subject || "",
       plan: data.plan || "",
-      submittedAt: data.submittedAt || null,
+      submittedAt: data.createdAt || data.submittedAt || null,
     });
+
   } catch (error) {
     console.error("Track complaint error:", error);
 
